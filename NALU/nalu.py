@@ -1,7 +1,10 @@
-"""Implementation of the original NAC and NALU as first introduced 
+"""Mathematically faithful implementation of the original NAC and NALU as first introduced 
 in Trask et al. (2018), [arXiv:1808.00508v1].
 
+Underlying maths and conceptual discussion in accompanying notebook maths_framework.ipynb
+
 Row-vector convention: inputs (B, I), parameter matrices (I, O).
+
 Initial parameter tensors and NALU epsilon are supplied explicitly: the paper
 does not prescribe a complete initialisation scheme or a numerical epsilon.
 """
@@ -12,7 +15,7 @@ from torch import nn
 class NAC(nn.Module):
     """Bias free accumulator with W = tanh(W_hat) * sigmoid(M_hat)."""
 
-    def __init__(self, W_hat: torch.Tensor, M_hat: torch.Tensor):
+    def __init__(self, W_hat: torch.Tensor, M_hat: torch.Tensor): # Explicit initial tensors for controlled experimentations
         super().__init__()
         if W_hat.ndim != 2 or W_hat.shape != M_hat.shape:
             raise ValueError("W_hat and M_hat must have the same (I, O) shape")
@@ -20,7 +23,14 @@ class NAC(nn.Module):
         self.M_hat = nn.Parameter(M_hat.detach().clone())
 
     def forward(self, x: torch.Tensor, *, diagnostics: bool = False):
-        """Return a = x @ W, optionally with {'W': W}; tensors stay attached."""
+        """Computes the effective weight matrix dynamically on every forward pass
+        
+        $W = tanh(hat{W}) odot sigma(hat{M}) in (-1, 1)^{I times O}$$
+        
+        Return a = x @ W, optionally with {'W': W}; tensors stay attached.
+        
+        Note: because no non-linearity acts on $x$ itself, exact OOD extrapolation holds iff $W = W^*$
+        """
         W = self.W_hat.tanh() * self.M_hat.sigmoid()
         a = x @ W
         return (a, {"W": W}) if diagnostics else a
@@ -28,6 +38,9 @@ class NAC(nn.Module):
 
 class NALU(nn.Module):
     """Tied arithmetic weights and the original input-dependent, bias free gate.
+
+    NALU computes $W = tanh(hat{W}) odot sigma(hat{M})$ once per forward pass 
+    and shares it across both the additive path a and the multiplicative path m.
 
     W_hat, M_hat and G have shape (I, O). eps is a required finite positive
     constant used only inside log(abs(x) + eps).
@@ -53,7 +66,7 @@ class NALU(nn.Module):
         """
         W = self.W_hat.tanh() * self.M_hat.sigmoid()
         a = x @ W
-        m = ((x.abs() + self.eps).log() @ W).exp()
-        g = (x @ self.G).sigmoid()
+        m = ((x.abs() + self.eps).log() @ W).exp() # log space
+        g = (x @ self.G).sigmoid() # Computes the input-dependent, bias-free gate
         y = g * a + (1 - g) * m
         return (y, {"W": W, "a": a, "m": m, "g": g}) if diagnostics else y
